@@ -615,6 +615,50 @@
         return;
       }
 
+      // inside initForm(), after firstInvalid check passes
+
+var payload = {
+  fullName:   document.getElementById('fullName').value.trim(),
+  email:      document.getElementById('email').value.trim(),
+  npi:        document.getElementById('npi').value.trim(),
+  specialty:  document.getElementById('specialty').value,
+  message:    document.getElementById('message').value.trim(),
+  consent:    document.getElementById('consent').checked,
+  submittedAt: new Date().toISOString(),
+  pagePath:   window.location.pathname
+};
+
+setStatus('Submitting…', '');
+
+fetch('https://mgoihbcdsfaxvleudujz.supabase.co/functions/v1/hcp-submit', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload)
+})
+  .then(function (response) {
+    if (!response.ok) throw new Error('Submission failed');
+    return response.json();
+  })
+  .then(function (result) {
+    setStatus(
+      'Thank you. Your request has been recorded and will be verified.',
+      'success'
+    );
+    // Optional: push a conversion event to the dataLayer
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push({
+      event: 'hcp_form_submitted',
+      form_id: 'repForm',
+      hcp_npi: payload.npi   // consider hashing or omitting in production
+    });
+  })
+  .catch(function (error) {
+    setStatus(
+      'We could not record your request. Please try again.',
+      'error'
+    );
+  });
+
       setStatus(
         'Thank you. Your demo request has been recorded — no data was sent or stored.',
         'success'
