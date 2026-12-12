@@ -30,11 +30,16 @@
 
   var NAV_BREAKPOINT = 900;                          // matches CSS @media (max-width: 900px)
   var HCP_BAR_STORAGE_KEY = 'neurocalm-xr.hcp-bar.dismissed';
+  var FORM_START_STORAGE_KEY = 'neurocalm-xr.form-start.fired';
+  var FORM_START_EVENT_NAME = 'form_start';
+  var FORM_SUBMIT_EVENT_NAME = 'form_submit';
   var INIT_FLAG_ATTR = 'data-nc-init';
   var GLYPH_OPEN = '+';
   var GLYPH_CLOSED = '\u2212';                       // MINUS SIGN
   var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  var NPI_RE = /^\d{10}$/;
+  var NPI_RE = /^\d{10}$/;                           // production rule: exactly 10 digits
+  var TEST_NPI = '0000000000';                       // canonical QA value (valid everywhere)
+  var TEST_NPI_DEBUG_RE = /^\d{6,10}$/;              // debug-only: short randoms allowed
   var SECTION_EVENT_NAME = 'section_view';           // NOT 'page_view' (see review #1)
   var SECTION_DEBOUNCE_MS = 180;                     // smooths rapid scroll-past events
   var SITE_NAME = 'NeuroCalm XR';
@@ -110,6 +115,10 @@
 
   function writeStorage(key, value) {
     try { window.sessionStorage.setItem(key, value); } catch (error) { /* ignore */ }
+  }
+
+  function removeStorage(key) {
+    try { window.sessionStorage.removeItem(key); } catch (error) { /* ignore */ }
   }
 
   function humanizeId(id) {
@@ -542,7 +551,9 @@
       makeField('npi', 'npiError', function (input) {
         var value = input.value.trim();
         if (!value) return 'Enter your 10-digit NPI number.';
-        return NPI_RE.test(value) ? '' : 'NPI must be exactly 10 digits.';
+        if (NPI_RE.test(value)) return '';                        // normal path (incl. TEST_NPI)
+        if (isDebugEnabled() && TEST_NPI_DEBUG_RE.test(value)) return ''; // testing only
+        return 'NPI must be exactly 10 digits.';
       }),
       makeField('specialty', 'specialtyError', function (input) {
         return input.value ? '' : 'Select a specialty.';
@@ -553,6 +564,35 @@
     ].filter(function (f) { return f !== null; });
 
     var hasSubmitted = false;
+
+    /* --- form_start tracking ------------------------------------------- */
+
+    /** True as soon as any tracked field holds a value. Never reads PII into
+     *  the dataLayer — it is only used as a boolean gate. */
+    function hasAnyValue() {
+      for (var i = 0; i < fields.length; i += 1) {
+        var input = fields[i].input;
+        if (input.type === 'checkbox' || input.type === 'radio') {
+          if (input.checked) return true;
+        } else if (typeof input.value === 'string' && input.value.trim() !== '') {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** Fire at most once per session; the flag lives in sessionStorage. */
+    function maybeTrackFormStart() {
+      if (readStorage(FORM_START_STORAGE_KEY) === '1') return;
+      if (!hasAnyValue()) return;
+      writeStorage(FORM_START_STORAGE_KEY, '1');   // set first: no double fire
+      pushToDataLayer({ event: FORM_START_EVENT_NAME });
+    }
+
+    form.addEventListener('input', maybeTrackFormStart);
+    form.addEventListener('change', maybeTrackFormStart);
+
+    /* --- field validation ---------------------------------------------- */
 
     function setFieldError(field, message) {
       if (field.errorEl) field.errorEl.textContent = message;
@@ -615,49 +655,9 @@
         return;
       }
 
-      // inside initForm(), after firstInvalid check passes
-
-var payload = {
-  fullName:   document.getElementById('fullName').value.trim(),
-  email:      document.getElementById('email').value.trim(),
-  npi:        document.getElementById('npi').value.trim(),
-  specialty:  document.getElementById('specialty').value,
-  message:    document.getElementById('message').value.trim(),
-  consent:    document.getElementById('consent').checked,
-  submittedAt: new Date().toISOString(),
-  pagePath:   window.location.pathname
-};
-
-setStatus('Submitting…', '');
-
-fetch('https://mgoihbcdsfaxvleudujz.supabase.co/functions/v1/hcp-submit', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(payload)
-})
-  .then(function (response) {
-    if (!response.ok) throw new Error('Submission failed');
-    return response.json();
-  })
-  .then(function (result) {
-    setStatus(
-      'Thank you. Your request has been recorded and will be verified.',
-      'success'
-    );
-    // Optional: push a conversion event to the dataLayer
-    window.dataLayer = window.dataLayer || [];
-    window.dataLayer.push({
-      event: 'hcp_form_submitted',
-      form_id: 'repForm',
-      hcp_npi: payload.npi   // consider hashing or omitting in production
-    });
-  })
-  .catch(function (error) {
-    setStatus(
-      'We could not record your request. Please try again.',
-      'error'
-    );
-  });
+      /* All essential fields are populated and valid -> real submission. */
+      pushToDataLayer({ event: FORM_SUBMIT_EVENT_NAME });
+      removeStorage(FORM_START_STORAGE_KEY);   // re-arm form_start
 
       setStatus(
         'Thank you. Your demo request has been recorded — no data was sent or stored.',
