@@ -6,6 +6,101 @@
   <title>NeuroCalm XR® — HCP Portal (Fictional Demo)</title>
   <meta name="description" content="Prescribing information, dosing, and safety resources for NeuroCalm XR (fictional) for US healthcare professionals." />
   <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- ============ AUTH MODAL ============ -->
+  <div class="auth-modal" id="authModal" hidden role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+  <div class="auth-modal__backdrop" data-auth-close></div>
+  <div class="auth-modal__dialog" role="document">
+    <button type="button" class="auth-modal__close" id="authModalClose" aria-label="Close dialog">&times;</button>
+    <h2 class="auth-modal__title" id="authModalTitle">HCP Account</h2>
+
+    <div class="auth-tabs" role="tablist" aria-label="Account access">
+      <button type="button" class="auth-tab is-active" id="authTabLogin" role="tab"
+              aria-selected="true" aria-controls="loginForm" data-auth-tab="login" tabindex="0">Log in</button>
+      <button type="button" class="auth-tab" id="authTabRegister" role="tab"
+              aria-selected="false" aria-controls="registerForm" data-auth-tab="register" tabindex="-1">Register</button>
+    </div>
+
+    <!-- LOGIN -->
+    <form class="auth-form" id="loginForm" role="tabpanel" aria-labelledby="authTabLogin"
+          data-auth-panel="login" novalidate>
+      <div class="field">
+        <label for="loginEmail">Email <span class="req">*</span></label>
+        <input type="email" id="loginEmail" name="email" autocomplete="email" required />
+        <span class="error" id="loginEmailError"></span>
+      </div>
+      <div class="field">
+        <label for="loginPassword">Password <span class="req">*</span></label>
+        <input type="password" id="loginPassword" name="password" autocomplete="current-password" required />
+        <span class="error" id="loginPasswordError"></span>
+      </div>
+      <button type="submit" class="btn btn--full" id="loginSubmit">Log in</button>
+      <p class="form-status" id="loginStatus" role="status" aria-live="polite"></p>
+    </form>
+
+    <!-- REGISTER -->
+    <form class="auth-form" id="registerForm" role="tabpanel" aria-labelledby="authTabRegister"
+          data-auth-panel="register" hidden novalidate>
+      <div class="field">
+        <label for="regTitle">Title <span class="req">*</span></label>
+        <select id="regTitle" name="title" required>
+          <option value="">Select</option>
+          <option value="Dr">Dr</option>
+          <option value="Mr">Mr</option>
+          <option value="Mrs">Mrs</option>
+          <option value="Ms">Ms</option>
+        </select>
+        <span class="error" id="regTitleError"></span>
+      </div>
+      <div class="field">
+        <label for="regFullName">Full name <span class="req">*</span></label>
+        <input type="text" id="regFullName" name="fullName" autocomplete="name" required />
+        <span class="error" id="regFullNameError"></span>
+      </div>
+      <div class="field">
+        <label for="regEmail">Professional email <span class="req">*</span></label>
+        <input type="email" id="regEmail" name="email" autocomplete="email" required />
+        <span class="error" id="regEmailError"></span>
+      </div>
+      <div class="field">
+        <label for="regPhone">Phone number <span class="req">*</span></label>
+        <input type="tel" id="regPhone" name="phone" autocomplete="tel" inputmode="tel" required />
+        <span class="error" id="regPhoneError"></span>
+      </div>
+      <div class="field">
+        <label for="regNpi">NPI number <span class="opt">(optional)</span></label>
+        <input type="text" id="regNpi" name="npi" inputmode="numeric" maxlength="10" />
+        <span class="error" id="regNpiError"></span>
+      </div>
+      <div class="field">
+        <label for="regSpecialty">Specialty <span class="opt">(optional)</span></label>
+        <select id="regSpecialty" name="specialty">
+          <option value="">Select a specialty</option>
+          <option>Neurology</option>
+          <option>Pain Management</option>
+          <option>Primary Care</option>
+          <option>Psychiatry</option>
+          <option>Other</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="regPassword">Password <span class="req">*</span></label>
+        <input type="password" id="regPassword" name="password" autocomplete="new-password" required minlength="8" />
+        <span class="error" id="regPasswordError"></span>
+      </div>
+      <div class="field field--check">
+        <label>
+          <input type="checkbox" id="regConsent" name="consent" required />
+          I confirm that I am a licensed US healthcare professional.
+        </label>
+        <span class="error" id="regConsentError"></span>
+      </div>
+      <button type="submit" class="btn btn--full" id="registerSubmit">Create account</button>
+      <p class="form-status" id="registerStatus" role="status" aria-live="polite"></p>
+    </form>
+  </div>
+</div>
+  <script src="JS\main.js"></script>
   <link rel="icon" href="favicon.ico" type="image/x-icon">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-PFCHMT73"></script>
 <script>
@@ -40,6 +135,14 @@
           <li><a href="#resources">Resources</a></li>
           <li><a href="#contact" class="btn btn--small">Request a Rep</a></li>
         </ul>
+        <div class="auth-nav" id="authNav">
+        <button type="button" class="btn btn--ghost btn--small" id="loginBtn">Log in</button>
+        <button type="button" class="btn btn--small" id="registerBtn">Register</button>
+       </div>
+       <div class="auth-nav auth-nav--user" id="authNavUser" hidden>
+       <span class="auth-nav__greeting" id="authGreeting"></span>
+       <button type="button" class="btn btn--ghost btn--small" id="logoutBtn">Log out</button>
+       </div>
       </nav>
     </div>
   </header>

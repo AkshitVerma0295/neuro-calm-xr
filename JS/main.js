@@ -43,6 +43,26 @@
   var SECTION_EVENT_NAME = 'section_view';           // NOT 'page_view' (see review #1)
   var SECTION_DEBOUNCE_MS = 180;                     // smooths rapid scroll-past events
   var SITE_NAME = 'NeuroCalm XR';
+  var AUTH_EVENTS = {
+  MODAL_OPEN:       'auth_modal_open',
+  REGISTER_START:   'register_start',
+  REGISTER_SUBMIT:  'register_submit',
+  REGISTER_SUCCESS: 'register_success',
+  REGISTER_ERROR:   'register_error',
+  LOGIN_START:      'login_start',
+  LOGIN_SUBMIT:     'login_submit',
+  LOGIN_SUCCESS:    'login_success',
+  LOGIN_ERROR:      'login_error',
+  LOGOUT:           'logout',
+  USER_IDENTIFIED:  'user_identified'
+};
+  var REGISTER_START_STORAGE_KEY = 'neurocalm-xr.register-start.fired';
+  var LOGIN_START_STORAGE_KEY    = 'neurocalm-xr.login-start.fired';
+  var AUTH_TITLES = ['Dr', 'Mr', 'Mrs', 'Ms'];
+  var PHONE_DIGITS_RE = /\D/g;
+  var supabaseClient = null;
+  var SUPABASE_URL = 'https://mgoihbcdsfaxvleudujz.supabase.co';
+  var SUPABASE_ANON_KEY = 'sb_publishable_X1wObDwuOEQv3ToPkM4W4Q_k8SIbWyP';
 
   /* ===========================================================================
      2. DATALAYER BOOTSTRAP + DEBUG LOGGING
@@ -637,34 +657,439 @@
       });
     });
 
-    form.addEventListener('submit', function (event) {
+    form.addEventListener('submit', async function (event) {
+  event.preventDefault();
+  clearStatus();
+  hasSubmitted = true;
+
+  // --- 1. Client-side validation (unchanged) ---
+  var firstInvalid = null;
+  fields.forEach(function (field) {
+    var message = field.validate(field.input);
+    setFieldError(field, message);
+    if (message && !firstInvalid) firstInvalid = field;
+  });
+
+  if (firstInvalid) {
+    setStatus('Please correct the highlighted fields and try again.', 'error');
+    focusIfPossible(firstInvalid.input);
+    return;
+  }
+
+  // --- 2. Prepare data for the database ---
+  var payload = {
+    full_name: document.getElementById('fullName').value.trim(),
+    email: document.getElementById('email').value.trim(),
+    npi: document.getElementById('npi').value.trim(),
+    specialty: document.getElementById('specialty').value,
+    message: document.getElementById('message').value.trim()
+  };
+
+  // --- 3. Send data to Supabase ---
+  setStatus('Sending your request...', ''); // Optional: show a loading state
+
+  try {
+    var response = await fetch(SUPABASE_URL + '/rest/v1/rep_requests', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': SUPABASE_ANON_KEY,
+        'Prefer': 'return=representation' // Optional: returns the inserted row
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+      throw new Error('Database submission failed with status: ' + response.status);
+    }
+
+    // --- 4. SUCCESS: Update the thank-you message ---
+    pushToDataLayer({ event: FORM_SUBMIT_EVENT_NAME });
+    removeStorage(FORM_START_STORAGE_KEY); // Re-arm form_start
+    setStatus(
+      'Thank you. Your demo request has been securely recorded in our database.',
+      'success'
+    );
+    form.reset(); // Clear the form
+    hasSubmitted = false; // Reset submission flag
+
+  } catch (error) {
+    console.error('Supabase submission error:', error);
+    // --- 5. FAILURE: Show an error message ---
+    setStatus(
+      'Sorry, there was a problem submitting your request. Please try again later.',
+      'error'
+    );
+  }
+});
+  }
+
+  /* ===========================================================================
+   10b. AUTHENTICATION (Supabase Auth)
+   ========================================================================= */
+
+function getSupabase() {
+  if (supabaseClient) return supabaseClient;
+  if (typeof window.supabase === 'undefined' ||
+      typeof window.supabase.createClient !== 'function') {
+    return null;
+  }
+  try {
+    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        storageKey: 'neurocalm-xr.auth'
+      }
+    });
+  } catch (error) {
+    logDataLayerEvent('AUTH CLIENT INIT FAILED', { error: String(error) });
+    return null;
+  }
+  return supabaseClient;
+}
+
+function initAuth() {
+  var modal = document.getElementById('authModal');
+  if (!modal) return;
+
+  var loginBtn     = document.getElementById('loginBtn');
+  var registerBtn  = document.getElementById('registerBtn');
+  var logoutBtn    = document.getElementById('logoutBtn');
+  var closeBtn     = document.getElementById('authModalClose');
+  var authNav      = document.getElementById('authNav');
+  var authNavUser  = document.getElementById('authNavUser');
+  var greeting     = document.getElementById('authGreeting');
+  var loginForm    = document.getElementById('loginForm');
+  var registerForm = document.getElementById('registerForm');
+  var tabs   = toArray(modal.querySelectorAll('[data-auth-tab]'));
+  var panels = toArray(modal.querySelectorAll('[data-auth-panel]'));
+
+  var sb = getSupabase();
+  if (!sb) {
+    if (loginBtn)    loginBtn.disabled = true;
+    if (registerBtn) registerBtn.disabled = true;
+    logDataLayerEvent('AUTH SDK UNAVAILABLE', {});
+    return;
+  }
+
+  var lastFocused = null;
+  var identifiedUserId = null;
+
+  /* ---------- modal helpers ---------- */
+
+  function setStatus(el, message, kind) {
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove('is-error', 'is-success');
+    if (kind === 'error')   el.classList.add('is-error');
+    if (kind === 'success') el.classList.add('is-success');
+  }
+
+  function setMode(mode) {
+    tabs.forEach(function (tab) {
+      var active = tab.getAttribute('data-auth-tab') === mode;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.setAttribute('tabindex', active ? '0' : '-1');
+    });
+    panels.forEach(function (panel) {
+      var active = panel.getAttribute('data-auth-panel') === mode;
+      if (active) panel.removeAttribute('hidden');
+      else panel.setAttribute('hidden', '');
+    });
+    setStatus(document.getElementById('loginStatus'), '', '');
+    setStatus(document.getElementById('registerStatus'), '', '');
+  }
+
+  function openModal(mode) {
+    lastFocused = document.activeElement;
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    setMode(mode);
+    pushToDataLayer({ event: AUTH_EVENTS.MODAL_OPEN, mode: mode });
+    window.setTimeout(function () {
+      var panel = modal.querySelector('[data-auth-panel]:not([hidden])');
+      var first = panel && panel.querySelector('input, select');
+      if (first) focusIfPossible(first);
+    }, 0);
+  }
+
+  function closeModal() {
+    modal.hidden = true;
+    document.body.style.overflow = '';
+    if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus();
+  }
+
+  if (loginBtn)    loginBtn.addEventListener('click', function () { openModal('login'); });
+  if (registerBtn) registerBtn.addEventListener('click', function () { openModal('register'); });
+  if (closeBtn)    closeBtn.addEventListener('click', closeModal);
+  modal.addEventListener('click', function (event) {
+    if (event.target && event.target.matches && event.target.matches('[data-auth-close]')) {
+      closeModal();
+    }
+  });
+  document.addEventListener('keydown', function (event) {
+    if (modal.hidden) return;
+    if (event.key === 'Escape' || event.key === 'Esc') {
       event.preventDefault();
-      clearStatus();
-      hasSubmitted = true;
+      closeModal();
+    }
+  });
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () { setMode(tab.getAttribute('data-auth-tab')); });
+  });
+
+  /* ---------- form_start tracking (once per session) ---------- */
+
+  function attachFormStart(form, storageKey, eventName) {
+    if (!form) return;
+    function handler() {
+      if (readStorage(storageKey) === '1') return;
+      var hasValue = toArray(form.querySelectorAll('input, select, textarea')).some(function (el) {
+        if (el.type === 'checkbox' || el.type === 'radio') return el.checked;
+        return typeof el.value === 'string' && el.value.trim() !== '';
+      });
+      if (!hasValue) return;
+      writeStorage(storageKey, '1');
+      pushToDataLayer({ event: eventName });
+    }
+    form.addEventListener('input', handler);
+    form.addEventListener('change', handler);
+  }
+  attachFormStart(registerForm, REGISTER_START_STORAGE_KEY, AUTH_EVENTS.REGISTER_START);
+  attachFormStart(loginForm,    LOGIN_START_STORAGE_KEY,    AUTH_EVENTS.LOGIN_START);
+
+  /* ---------- validators ---------- */
+
+  function vTitle(v)    { return AUTH_TITLES.indexOf(v) !== -1 ? '' : 'Select a title.'; }
+  function vName(v)     { return v.trim() ? '' : 'Enter your full name.'; }
+  function vEmail(v)    {
+    if (!v.trim()) return 'Enter your email address.';
+    return EMAIL_RE.test(v.trim()) ? '' : 'Enter a valid email address.';
+  }
+  function vPhone(v)    {
+    if (!v.trim()) return 'Enter your phone number.';
+    var digits = v.replace(PHONE_DIGITS_RE, '');
+    return (digits.length >= 10 && digits.length <= 15)
+      ? '' : 'Enter a valid phone number.';
+  }
+  function vNpiOptional(v) {
+    if (!v.trim()) return '';                      // optional
+    return NPI_RE.test(v.trim()) ? '' : 'NPI must be exactly 10 digits.';
+  }
+  function vPassword(v) {
+    if (!v) return 'Enter a password.';
+    return v.length >= 8 ? '' : 'Password must be at least 8 characters.';
+  }
+  function vConsent(checked) {
+    return checked ? '' : 'Confirm you are a licensed US healthcare professional.';
+  }
+
+  function setError(input, errorEl, message) {
+    if (errorEl) errorEl.textContent = message;
+    if (!input) return;
+    if (message) {
+      input.setAttribute('aria-invalid', 'true');
+      if (errorEl && errorEl.id) input.setAttribute('aria-describedby', errorEl.id);
+    } else {
+      input.removeAttribute('aria-invalid');
+      if (errorEl && errorEl.id &&
+          input.getAttribute('aria-describedby') === errorEl.id) {
+        input.removeAttribute('aria-describedby');
+      }
+    }
+  }
+
+  /* ---------- registration ---------- */
+
+  if (registerForm) {
+    registerForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      var statusEl = document.getElementById('registerStatus');
+      pushToDataLayer({ event: AUTH_EVENTS.REGISTER_SUBMIT, method: 'email' });
+
+      var fields = [
+        { input: document.getElementById('regTitle'),    errorEl: document.getElementById('regTitleError'),    validate: function (el) { return vTitle(el.value); } },
+        { input: document.getElementById('regFullName'), errorEl: document.getElementById('regFullNameError'), validate: function (el) { return vName(el.value); } },
+        { input: document.getElementById('regEmail'),    errorEl: document.getElementById('regEmailError'),    validate: function (el) { return vEmail(el.value); } },
+        { input: document.getElementById('regPhone'),    errorEl: document.getElementById('regPhoneError'),    validate: function (el) { return vPhone(el.value); } },
+        { input: document.getElementById('regNpi'),      errorEl: document.getElementById('regNpiError'),      validate: function (el) { return vNpiOptional(el.value); } },
+        { input: document.getElementById('regPassword'), errorEl: document.getElementById('regPasswordError'), validate: function (el) { return vPassword(el.value); } },
+        { input: document.getElementById('regConsent'),  errorEl: document.getElementById('regConsentError'),  validate: function (el) { return vConsent(el.checked); } }
+      ];
 
       var firstInvalid = null;
-      fields.forEach(function (field) {
-        var message = field.validate(field.input);
-        setFieldError(field, message);
-        if (message && !firstInvalid) firstInvalid = field;
+      fields.forEach(function (f) {
+        if (!f.input) return;
+        var msg = f.validate(f.input);
+        setError(f.input, f.errorEl, msg);
+        if (msg && !firstInvalid) firstInvalid = f;
       });
 
       if (firstInvalid) {
-        setStatus('Please correct the highlighted fields and try again.', 'error');
+        setStatus(statusEl, 'Please correct the highlighted fields and try again.', 'error');
         focusIfPossible(firstInvalid.input);
         return;
       }
 
-      /* All essential fields are populated and valid -> real submission. */
-      pushToDataLayer({ event: FORM_SUBMIT_EVENT_NAME });
-      removeStorage(FORM_START_STORAGE_KEY);   // re-arm form_start
+      setStatus(statusEl, 'Creating your account…', '');
 
-      setStatus(
-        'Thank you. Your demo request has been recorded — no data was sent or stored.',
-        'success'
-      );
+      var metadata = {
+        title:     document.getElementById('regTitle').value,
+        full_name: document.getElementById('regFullName').value.trim(),
+        phone:     document.getElementById('regPhone').value.trim(),
+        npi:       document.getElementById('regNpi').value.trim() || null,
+        specialty: document.getElementById('regSpecialty').value || null
+      };
+
+      try {
+        var result = await sb.auth.signUp({
+          email: document.getElementById('regEmail').value.trim(),
+          password: document.getElementById('regPassword').value,
+          options: { data: metadata }
+        });
+        if (result.error) throw result.error;
+
+        var hasSession = !!(result.data && result.data.session);
+        pushToDataLayer({
+          event: AUTH_EVENTS.REGISTER_SUCCESS,
+          method: 'email',
+          requires_confirmation: !hasSession
+        });
+        removeStorage(REGISTER_START_STORAGE_KEY);
+        registerForm.reset();
+
+        if (hasSession) {
+          setStatus(statusEl, 'Account created. You are now logged in.', 'success');
+          closeModal();
+        } else {
+          setStatus(statusEl,
+            'Account created. Check your email to confirm your address, then log in.',
+            'success');
+        }
+      } catch (error) {
+        logDataLayerEvent('REGISTER ERROR', { error: String(error && error.message || error) });
+        pushToDataLayer({
+          event: AUTH_EVENTS.REGISTER_ERROR,
+          method: 'email',
+          error_code: (error && error.status) ? String(error.status) : 'unknown'
+        });
+        var message = 'Could not create your account. Please try again.';
+        if (error && error.message) {
+          if (/already registered/i.test(error.message)) {
+            message = 'This email is already registered. Try logging in instead.';
+          } else if (/password/i.test(error.message)) {
+            message = error.message;
+          }
+        }
+        setStatus(statusEl, message, 'error');
+      }
     });
   }
+
+  /* ---------- login ---------- */
+
+  if (loginForm) {
+    loginForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      var statusEl = document.getElementById('loginStatus');
+      pushToDataLayer({ event: AUTH_EVENTS.LOGIN_SUBMIT, method: 'email' });
+
+      var emailInput    = document.getElementById('loginEmail');
+      var passwordInput = document.getElementById('loginPassword');
+      var emailMsg      = vEmail(emailInput ? emailInput.value : '');
+      var passwordMsg   = passwordInput && passwordInput.value ? '' : 'Enter your password.';
+      setError(emailInput,    document.getElementById('loginEmailError'),    emailMsg);
+      setError(passwordInput, document.getElementById('loginPasswordError'), passwordMsg);
+
+      if (emailMsg || passwordMsg) {
+        setStatus(statusEl, 'Please correct the highlighted fields and try again.', 'error');
+        focusIfPossible(emailMsg ? emailInput : passwordInput);
+        return;
+      }
+
+      setStatus(statusEl, 'Logging in…', '');
+
+      try {
+        var result = await sb.auth.signInWithPassword({
+          email: emailInput.value.trim(),
+          password: passwordInput.value
+        });
+        if (result.error) throw result.error;
+
+        pushToDataLayer({ event: AUTH_EVENTS.LOGIN_SUCCESS, method: 'email' });
+        removeStorage(LOGIN_START_STORAGE_KEY);
+        loginForm.reset();
+        closeModal();
+      } catch (error) {
+        logDataLayerEvent('LOGIN ERROR', { error: String(error && error.message || error) });
+        pushToDataLayer({
+          event: AUTH_EVENTS.LOGIN_ERROR,
+          method: 'email',
+          error_code: (error && error.status) ? String(error.status) : 'unknown'
+        });
+        setStatus(statusEl, 'Invalid email or password. Please try again.', 'error');
+      }
+    });
+  }
+
+  /* ---------- logout ---------- */
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async function () {
+      try {
+        await sb.auth.signOut();
+        pushToDataLayer({ event: AUTH_EVENTS.LOGOUT });
+      } catch (error) {
+        logDataLayerEvent('LOGOUT ERROR', { error: String(error) });
+      }
+    });
+  }
+
+  /* ---------- auth state → header + tracking ---------- */
+
+  function identifyUser(user) {
+    if (!user || identifiedUserId === user.id) return;
+    identifiedUserId = user.id;
+    var meta = user.user_metadata || {};
+    pushToDataLayer({
+      event: AUTH_EVENTS.USER_IDENTIFIED,
+      user_id: user.id,               // UUID only — never email/phone
+      title: meta.title || null,
+      has_npi: !!meta.npi
+    });
+  }
+
+  function renderAuthState(user) {
+    if (user) {
+      if (authNav)     authNav.setAttribute('hidden', '');
+      if (authNavUser) authNavUser.removeAttribute('hidden');
+      if (greeting) {
+        var meta = user.user_metadata || {};
+        var title = meta.title ? meta.title + ' ' : '';
+        greeting.textContent = title + (meta.full_name || user.email || '');
+      }
+    } else {
+      if (authNav)     authNav.removeAttribute('hidden');
+      if (authNavUser) authNavUser.setAttribute('hidden', '');
+      if (greeting)    greeting.textContent = '';
+      identifiedUserId = null;
+    }
+  }
+
+  sb.auth.getSession().then(function (result) {
+    var session = result && result.data ? result.data.session : null;
+    renderAuthState(session ? session.user : null);
+    if (session && session.user) identifyUser(session.user);
+  }).catch(function () { /* ignore */ });
+
+  sb.auth.onAuthStateChange(function (event, session) {
+    renderAuthState(session ? session.user : null);
+    if (session && session.user) identifyUser(session.user);
+  });
+}
 
   /* ===========================================================================
      11. FOOTER YEAR
@@ -690,6 +1115,7 @@
     initTabs();
     initAccordions();
     initForm();
+    initAuth();          // ← new
     initFooterYear();
 
     if (isDebugEnabled()) {
